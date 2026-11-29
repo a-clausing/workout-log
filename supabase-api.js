@@ -213,6 +213,54 @@ var SUPABASE_ANON_KEY = 'sb_publishable_kJIdV9A-fmM7kRRvhsMkdQ_TluKpyBi';
         });
     },
 
+    // Everything needed for the CSV export: all of the signed-in user's workouts plus every set
+    // (RLS limits both to their own rows). Pages through results because Supabase caps a
+    // single select at 1000 rows.
+    exportWorkouts: function () {
+      function all(build) {
+        var PAGE = 1000;
+        var out = [];
+        function next(from) {
+          return build().range(from, from + PAGE - 1).then(take).then(function (rows) {
+            rows = rows || [];
+            out = out.concat(rows);
+            return rows.length < PAGE ? out : next(from + PAGE);
+          });
+        }
+        return next(0);
+      }
+      return Promise.all([
+        all(function () {
+          return client().from('workouts').select('id,date,name,notes,created_at')
+            .order('date', { ascending: true }).order('created_at', { ascending: true }).order('id', { ascending: true });
+        }),
+        all(function () {
+          return client().from('sets')
+            .select('id,workout_id,exercise_id,weight,reps,position,to_failure,tempo,side,drop_segments,notes,exercises(name,category,equipment)')
+            .order('workout_id', { ascending: true }).order('position', { ascending: true }).order('id', { ascending: true });
+        })
+      ]).then(function (out) {
+        var byWorkout = {};
+        out[1].forEach(function (r) { (byWorkout[r.workout_id] = byWorkout[r.workout_id] || []).push(r); });
+        return out[0].map(function (w) {
+          return {
+            id: w.id, date: String(w.date), name: w.name || 'Workout', notes: w.notes || '',
+            sets: (byWorkout[w.id] || []).map(function (r) {
+              var ex = r.exercises || { name: 'Unknown exercise', category: '', equipment: '' };
+              return {
+                exerciseId: r.exercise_id, exerciseName: ex.name,
+                exerciseCategory: ex.category || '', exerciseEquipment: ex.equipment || '',
+                weight: r.weight, reps: r.reps, position: r.position,
+                toFailure: !!r.to_failure, tempo: r.tempo || null, side: r.side || null,
+                dropSegments: Array.isArray(r.drop_segments) ? r.drop_segments : [],
+                notes: r.notes || null
+              };
+            })
+          };
+        });
+      });
+    },
+
     // Newest date first. One entry per day, so the first row is the "current" weight.
     getBodyweightLogs: function () {
       return client().from('bodyweight_logs').select('id,date,weight')
